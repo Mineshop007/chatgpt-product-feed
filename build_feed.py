@@ -3,9 +3,9 @@
 
 Source: the shop's public Google Merchant feed, https://mineshop.eu/google-shopping-feed.xml
 Prices: the shop's ex-VAT EUR prices, unchanged (owner decision, 2026-11-11).
-Scope: in-stock / pre-order computer hardware only. OpenAI's Commerce Policies do not allow
-crypto-mining products, so ASIC miners, mining rigs, frames, boards, PSUs, software and other
-mining accessories are left out.
+Scope: in-stock / pre-order computer hardware, plus complete ASIC and home miners (hardware only,
+owner decision, 2026-12-24; set INCLUDE_MINERS = False to take all of them out again). Hosting and
+other mining services, GPU/FPGA rigs, frames, boards, PSUs, software and mining accessories are left out.
 
 Usage: build_feed.py --out DIR [--source URL_OR_PATH] [--min-items N]
 Writes DIR/mineshop-openai.jsonl and DIR/summary.json. Exits non-zero (keeping the last good
@@ -37,6 +37,16 @@ MINING = re.compile(r"""\b(
     rig|rigs|minebox|riser|risers|breakout|apw\d*|pdu|immersion|hydro|fpga|
     control\s?board|s19\w*|s21\w*|s23\w*|t21|l7|l9|ks\d|ka3|al\d|dg\d|e9|z15\w*|m\d\ds\w*
 )\b""", re.I | re.X)
+
+INCLUDE_MINERS = True
+MINER = re.compile(r'''\b(antminer|whatsminer|sealminer|avalon|elphapex|bitaxe|nerd\w*axe|hammer\s?miner|nexus\s[ls]\d|magicminer|
+    bitcube|fluminer|iceriver|goldshell|volcminer|innosilicon|ibelink|jasminer)\b''', re.I | re.X)
+NOT_A_MINER = re.compile(r'''\b(pdu|(control|hash)\s?boards?|hashboards?|stand|cables?|cord|connector|fans?|radiator|power\ssupply|psu|adapt[eo]r|
+    riser|rigs?|frame|case|heatsink|software|firmware|hosting|service|containers?|fpga)\b''', re.I | re.X)
+HOME_MINER = re.compile(r'\b(home|bitaxe|nerd\w*axe|hammer\s?miner|nexus\s[ls]\d|magicminer|bitcube|avalon\s(nano|mini|q))\b', re.I)
+MINER_BRANDS = {'bitaxe': 'BitAxe', 'nexus': 'Nexus', 'bitcube': 'Bitcube'}  # titles whose brand is empty or wrong in the source
+PROMISE = re.compile(r'profit|\broi\b|\bearning\b|high mining rewards', re.I)
+CAVEAT = re.compile(r'depend|vary|affect|more to run|profitable\?|not guarantee', re.I)
 
 KNOWN_BRANDS = ['NVIDIA', 'AMD', 'Intel', 'Corsair', 'Kingston', 'Samsung', 'ASUS', 'ASRock', 'MSI', 'GIGABYTE',
                 'Palit', 'PNY', 'EVGA', 'Seasonic', 'be quiet!', 'Noctua', 'Transcend', 'Apacer', 'MikroTik', 'Delta',
@@ -80,6 +90,21 @@ def brand_for(title, brand):
     return ''
 
 
+def miner_kind(title):
+    """'home', 'industrial' or None (not a complete miner)."""
+    if not MINER.search(title) or NOT_A_MINER.search(title): return None
+    return 'home' if HOME_MINER.search(title) else 'industrial'
+
+
+def without_promises(text):
+    """Drop sentences that promise profit; keep the ones that explain it depends on price and difficulty."""
+    lines = []
+    for line in text.split('\n'):
+        kept = [x for x in re.split(r'(?<=[.!?])\s+|\s+(?=[\u2600-\u27bf\U0001f300-\U0001faff])', line) if not PROMISE.search(x) or CAVEAT.search(x)]
+        if kept: lines.append(' '.join(kept))
+    return '\n'.join(lines).strip()
+
+
 def load(source):
     if re.match(r'https?://', source):
         req = urllib.request.Request(source, headers={'User-Agent': 'Mozilla/5.0 (compatible; MineshopChatGPTFeed/1.0; +https://mineshop.eu)'})
@@ -95,16 +120,19 @@ def main():
     ap.add_argument('--min-items', type=int, default=40)
     a = ap.parse_args()
     items = ET.fromstring(load(a.source)).findall('./channel/item')
-    counts = {'source_items': len(items), 'mining_excluded': 0, 'out_of_stock_excluded': 0,
+    counts = {'source_items': len(items), 'home_miners': 0, 'industrial_miners': 0, 'mining_excluded': 0, 'out_of_stock_excluded': 0,
               'no_brand_excluded': 0, 'no_price_excluded': 0, 'invalid_gtin_dropped': 0}
     rows = []
     for it in items:
         g = lambda t: (it.findtext(G + t) or '').strip()
-        title, link, cat = re.sub(r'\s+', ' ', g('title')), g('link'), g('google_product_category')
-        desc = plain(g('description'))
+        # AI-written texts sit in Google's structured_title / structured_description instead of title / description.
+        s = lambda t: g(t) or (it.findtext(f'{G}structured_{t}/{G}content') or '').strip()
+        title, link, cat = re.sub(r'\s+', ' ', s('title')), g('link'), g('google_product_category')
+        desc = plain(s('description'))
         if not title or not link or not g('image_link'):
             continue
-        if MINING.search(' '.join([title, desc[:600], link, cat])):
+        kind = miner_kind(title) if INCLUDE_MINERS else None
+        if not kind and MINING.search(' '.join([title, desc[:600], link, cat])):
             counts['mining_excluded'] += 1; continue
         avail = AVAILABILITY.get(g('availability'), 'unknown')
         if avail not in ('in_stock', 'pre_order', 'backorder'):
@@ -112,7 +140,7 @@ def main():
         m = re.match(r'^\s*([0-9]+(?:\.[0-9]{1,2})?)\s+EUR\s*$', g('price'))
         if not m or Decimal(m.group(1)) <= 0:
             counts['no_price_excluded'] += 1; continue
-        brand = brand_for(title, g('brand'))
+        brand = (MINER_BRANDS.get(title.split()[0].lower()) if kind else None) or brand_for(title, g('brand'))
         if not brand:
             counts['no_brand_excluded'] += 1; continue
         row = {
@@ -124,6 +152,12 @@ def main():
             'target_countries': TARGET_COUNTRIES,
         }
         if cat: row['product_category'] = cat
+        if kind:
+            counts[kind + '_miners'] += 1
+            row['product_category'] = 'Electronics > Computers > Bitcoin and ASIC miners'
+            row['description'] = (without_promises(desc) or title)[:5000]
+            if kind == 'industrial':  # final sale, see the return policy
+                row['accepts_returns'] = False; del row['return_deadline_in_days']
         extra = [e.text.strip() for e in it.findall(G + 'additional_image_link') if (e.text or '').strip()]
         if extra: row['additional_image_urls'] = extra[:10]
         gt = re.sub(r'\D', '', g('gtin'))
