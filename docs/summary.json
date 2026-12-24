@@ -1,10 +1,12 @@
 {
  "source_items": 493,
- "mining_excluded": 300,
- "out_of_stock_excluded": 106,
+ "home_miners": 23,
+ "industrial_miners": 30,
+ "mining_excluded": 110,
+ "out_of_stock_excluded": 249,
  "no_brand_excluded": 15,
  "no_price_excluded": 0,
  "invalid_gtin_dropped": 0,
- "products": 66,
- "generated_at": "2026-12-24T10:15:39+00:00"
+ "products": 119,
+ "generated_at": "2026-12-24T10:49:12+00:00"
 }
