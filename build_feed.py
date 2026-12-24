@@ -22,6 +22,11 @@ SELLER = 'Mineshop.eu'
 SELLER_URL = 'https://mineshop.eu'
 RETURN_POLICY = 'https://mineshop.eu/page/return-policy'
 FEED_FILE = 'mineshop-openai.jsonl'
+# Required by OpenAI on every product from 19 January 2027 (ISO 3166-1 alpha-2). Only countries the shop delivers to:
+# Mineshop admin > Sales > Shipping > Storefront Countries. EU 27, then other markets.
+TARGET_COUNTRIES = ['AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV', 'LT', 'LU',
+                    'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE',
+                    'GB', 'CH', 'NO', 'US', 'CA', 'AU', 'NZ', 'AE']
 
 MINING = re.compile(r"""\b(
     asic|miners?|mining|antminer|whatsminer|avalon|canaan|bitmain|microbt|bitaxe|nerd\w*axe|nerdminer|
@@ -116,6 +121,7 @@ def main():
             'price': f"{Decimal(m.group(1)):.2f} EUR", 'availability': avail, 'condition': g('condition') or 'new',
             'is_eligible_search': True, 'accepts_returns': True, 'return_deadline_in_days': 14,
             'return_policy': RETURN_POLICY,
+            'target_countries': TARGET_COUNTRIES,
         }
         if cat: row['product_category'] = cat
         extra = [e.text.strip() for e in it.findall(G + 'additional_image_link') if (e.text or '').strip()]
