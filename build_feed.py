@@ -45,7 +45,7 @@ MINER = re.compile(r'''\b(antminer|whatsminer|sealminer|avalon|elphapex|bitaxe|n
 NOT_A_MINER = re.compile(r'''\b(pdu|(control|hash)\s?boards?|hashboards?|stand|cables?|cord|connector|fans?|radiator|power\ssupply|psu|adapt[eo]r|
     riser|rigs?|frame|case|heatsink|software|firmware|hosting|service|containers?|fpga)\b''', re.I | re.X)
 HOME_MINER = re.compile(r'\b(home|bitaxe|nerd\w*axe|hammer\s?miner|nexus\s[ls]\d|magicminer|bitcube|avalon\s(nano|mini|q))\b', re.I)
-MINER_BRANDS = {'bitaxe': 'BitAxe', 'nexus': 'Nexus', 'bitcube': 'Bitcube'}  # titles whose brand is empty or wrong in the source
+MINER_BRANDS = {'bitaxe': 'BitAxe', 'fluminer': 'Fluminer', 'nexus': 'Nexus', 'bitcube': 'Bitcube'}  # titles whose brand is empty or wrong in the source
 PROMISE = re.compile(r'profit|\broi\b|\bearning\b|high mining rewards', re.I)
 CAVEAT = re.compile(r'depend|vary|affect|more to run|profitable\?|not guarantee', re.I)
 
