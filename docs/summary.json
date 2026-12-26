@@ -5,10 +5,10 @@
  "miner_options": 18,
  "option_pages_failed": 0,
  "mining_excluded": 110,
- "out_of_stock_excluded": 238,
+ "out_of_stock_excluded": 237,
  "no_brand_excluded": 15,
  "no_price_excluded": 0,
  "invalid_gtin_dropped": 0,
- "products": 151,
- "generated_at": "2026-12-26T10:58:02+00:00"
+ "products": 152,
+ "generated_at": "2026-12-26T17:57:16+00:00"
 }
