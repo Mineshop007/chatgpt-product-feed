@@ -11,7 +11,7 @@ Usage: build_feed.py --out DIR [--source URL_OR_PATH] [--min-items N]
 Writes DIR/mineshop-openai.jsonl and DIR/summary.json. Exits non-zero (keeping the last good
 deployment) when the source is unreadable or yields fewer than --min-items products.
 """
-import argparse, datetime, gzip, html, json, os, re, sys, urllib.request
+import argparse, datetime, gzip, html, json, os, re, sys, time, urllib.request
 import xml.etree.ElementTree as ET
 from decimal import Decimal
 from html.parser import HTMLParser
@@ -39,6 +39,7 @@ MINING = re.compile(r"""\b(
 )\b""", re.I | re.X)
 
 INCLUDE_MINERS = True
+INCLUDE_OPTIONS = True  # every other size / delivery month a miner page sells (owner, 2026-12-26)
 MINER = re.compile(r'''\b(antminer|whatsminer|sealminer|avalon|elphapex|bitaxe|nerd\w*axe|hammer\s?miner|nexus\s[ls]\d|magicminer|
     bitcube|fluminer|iceriver|goldshell|volcminer|innosilicon|ibelink|jasminer)\b''', re.I | re.X)
 NOT_A_MINER = re.compile(r'''\b(pdu|(control|hash)\s?boards?|hashboards?|stand|cables?|cord|connector|fans?|radiator|power\ssupply|psu|adapt[eo]r|
@@ -105,6 +106,59 @@ def without_promises(text):
     return '\n'.join(lines).strip()
 
 
+class _Options(HTMLParser):
+    """The size x delivery choices of a product page: <input name="batch" data-hr data-label data-pex ...>."""
+    def __init__(self):
+        super().__init__(); self.rows = []
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == 'input' and a.get('name') == 'batch': self.rows.append(a)
+
+
+SIZE = re.compile(r'\s*[-\u2013]?\s*\(?\b\d+(?:[.,]\d+)?\s?(?:[TGM]H/?s|ths|ksol/s|T)\b\)?', re.I)
+
+
+def with_options(row, page):
+    """The row plus one row per other size / delivery the page sells, as one variant group; [row] when there is no choice.
+
+    The shop page has no link that opens a given choice, so every row links to the page and its description names the choice.
+    """
+    p = _Options(); p.feed(page)
+    base = [o for o in p.rows if o.get('data-base') == '1']
+    extra = [o for o in p.rows if o.get('data-base') == '0' and (o.get('value') or '').isdigit() and o.get('data-hr') and o.get('data-label')
+             and re.fullmatch(r'\d+(\.\d{1,2})?', o.get('data-pex') or '') and Decimal(o['data-pex']) > 0]
+    if len(base) != 1 or not base[0].get('data-hr') or not extra or f"{Decimal(base[0]['data-pex']):.2f} EUR" != row['price']:
+        return [row]
+    name = SIZE.sub('', row['title']).strip()
+    used = lambda o: o.get('data-used') == '1'
+    preorder = lambda o: o['data-label'].lower().startswith('pre-order')
+
+    def title(o):
+        when = re.sub(r'^pre-order\W+', '', o['data-label'], flags=re.I)
+        return f"{name} {o['data-hr']}" + (' \u2013 used' if used(o) else '') + (f' \u2013 pre-order {when}' if preorder(o) else '')
+
+    def variant(o, target):
+        target.update(title=title(o)[:150], group_id=row['item_id'] + '-GROUP', listing_has_variations=True,
+                      variant_dict={'Hashrate': o['data-hr'], 'Delivery': o['data-label'], 'Condition': 'Used' if used(o) else 'New'})
+        return target
+
+    rows, seen = [variant(base[0], dict(row))], {(base[0]['data-hr'], base[0]['data-label'], row['condition'])}
+    for o in extra:
+        condition = 'used' if used(o) else 'new'
+        if (o['data-hr'], o['data-label'], condition) in seen: continue
+        seen.add((o['data-hr'], o['data-label'], condition))
+        facts = [f"{name}, {o['data-hr']} version" + (', used unit' if used(o) else '')]
+        if o.get('data-pw'): facts.append(f"Power: {o['data-pw']}")
+        if o.get('data-eff'): facts.append(f"Efficiency: {o['data-eff']}")
+        facts.append(o['data-label'])
+        facts.append(f"Choose {o['data-hr']}{' (used)' if used(o) else ''} and \"{o['data-label']}\" at the top of the product page")
+        new = {k: v for k, v in row.items() if k not in ('gtin', 'mpn')}
+        new.update(item_id=f"{row['item_id']}-OPT{o['value']}", description='. '.join(facts) + '.', condition=condition,
+                   price=f"{Decimal(o['data-pex']):.2f} EUR", availability='pre_order' if preorder(o) else 'in_stock')
+        rows.append(variant(o, new))
+    return rows
+
+
 def load(source):
     if re.match(r'https?://', source):
         req = urllib.request.Request(source, headers={'User-Agent': 'Mozilla/5.0 (compatible; MineshopChatGPTFeed/1.0; +https://mineshop.eu)'})
@@ -120,7 +174,7 @@ def main():
     ap.add_argument('--min-items', type=int, default=40)
     a = ap.parse_args()
     items = ET.fromstring(load(a.source)).findall('./channel/item')
-    counts = {'source_items': len(items), 'home_miners': 0, 'industrial_miners': 0, 'mining_excluded': 0, 'out_of_stock_excluded': 0,
+    counts = {'source_items': len(items), 'home_miners': 0, 'industrial_miners': 0, 'miner_options': 0, 'option_pages_failed': 0, 'mining_excluded': 0, 'out_of_stock_excluded': 0,
               'no_brand_excluded': 0, 'no_price_excluded': 0, 'invalid_gtin_dropped': 0}
     rows = []
     for it in items:
@@ -165,6 +219,14 @@ def main():
             if gtin_ok(gt): row['gtin'] = gt
             else: counts['invalid_gtin_dropped'] += 1
         if g('mpn'): row['mpn'] = g('mpn')
+        if kind and INCLUDE_OPTIONS:
+            try:
+                group = with_options(row, load(link).decode('utf-8', 'replace'))
+            except Exception as e:  # the main offer stays in the feed
+                print(f'WARNING: options of {link} not read: {e}', file=sys.stderr)
+                counts['option_pages_failed'] += 1; group = [row]
+            counts['miner_options'] += len(group) - 1; rows.extend(group); time.sleep(0.3)
+            continue
         rows.append(row)
     counts['products'] = len(rows)
     if len(rows) < a.min_items:
